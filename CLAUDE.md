@@ -1,10 +1,14 @@
 # Ausieve
 
-Windows 工具：用 WASAPI process loopback 采集“除某个程序外”的全部系统声音，写进虚拟声卡（默认 `Line 1 (Virtual Audio Cable)`），被控端的 RustDesk 把 Audio input 设成这条线的录音端。用法和参数在 `README.md`，测试用例的断言和测试用的环境变量在 `docs/testing.md`，延迟构成和各次杂音修复的实测在 `docs/design.md`，这里只记录看代码看不出来的东西。
+Windows 工具：用 WASAPI process loopback 采集“除某个程序外”的全部系统声音，写进虚拟声卡（默认 `Line 1 (Virtual Audio Cable)`），被控端的 RustDesk 把 Audio input 设成这条线的录音端。这里只记录看代码看不出来的东西，其余在：
+
+- `README.md`：用法和参数
+- `docs/testing.md`：测试用例的断言、测试用的环境变量
+- `docs/design.md`：延迟构成、各次杂音修复的实测
 
 ## 约定
 
-- 文档、注释以外的说明和提交讨论用中文。
+- 文档和与使用者的交流用中文；代码注释和 git 提交信息用英文。
 - 最终验收是通过 RustDesk 实际听：同一个场景，把 Audio input 分别设成 System sound 和 Line 1，对比两边。测试通过只说明可以拿去试听了。
 
 ## 排障
@@ -24,4 +28,4 @@ Windows 工具：用 WASAPI process loopback 采集“除某个程序外”的�
 
 ## 音频管线
 
-修改采集、输出、缓冲、时间线或漂移控制的代码（`wasapi.rs`、`engine.rs`、`output.rs`、`timeline.rs`），或者排查杂音、断点、延迟之前，先读 `docs/audio-notes.md`。里面记录的是测量和试听确认过的结论，包括输出为什么必须独占、断点为什么只能补静音。
+修改采集、输出、缓冲、时间线或漂移控制的代码（`wasapi.rs`、`engine.rs`、`output.rs`、`timeline.rs`），或者排查杂音、断点、延迟之前，先读 `docs/audio-notes.md`。里面记录的是测量和试听确认过的结论，包括输出为什么必须独占、丢失的音频为什么只能补静音。
