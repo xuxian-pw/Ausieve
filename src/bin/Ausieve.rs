@@ -11,8 +11,9 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ausieve::config::Config;
+use ausieve::config::{Config, ConfigFile};
 use ausieve::engine::{Engine, Event, Target};
+use ausieve::log::Log;
 use ausieve::procs::{self, file_name, normalize_path};
 use ausieve::wasapi;
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
@@ -51,7 +52,8 @@ struct Status {
 struct App {
     hwnd: HWND,
     cfg: Config,
-    cfg_path: PathBuf,
+    cfg_file: ConfigFile,
+    log: Log,
     engine: Option<Engine>,
     events: Arc<Mutex<VecDeque<Event>>>,
     status: Status,
@@ -159,10 +161,41 @@ impl App {
         }
     }
 
-    fn save(&self) {
-        if let Err(e) = self.cfg.save(&self.cfg_path) {
+    /// Changes the settings, saves them and passes on what changed. Edits the user made to
+    /// the file in the meantime are kept (and take effect now).
+    fn change_settings(&mut self, change: impl FnOnce(&mut Config)) {
+        let before = self.cfg.clone();
+        let mut err = None;
+        match self.cfg_file.load_edited() {
+            Ok(Some(edited)) => self.cfg = edited,
+            Ok(None) => {}
+            Err(e) => err = Some(e), // e.g. a typo: leave the file to the user
+        }
+        change(&mut self.cfg);
+        if err.is_none() {
+            err = self.cfg_file.save(&self.cfg).err();
+        }
+        if let Some(e) = err {
+            self.log.line(&format!("settings not saved: {e}"));
             self.notify("无法保存设置", &e, true);
         }
+
+        if let Some(e) = &self.engine {
+            // (the engine reports the target again only if it changed)
+            if self.cfg.selected != before.selected {
+                self.status.target_pid = None;
+                e.set_target(target_of(&self.cfg));
+            }
+            if self.cfg.output != before.output {
+                self.status.output = None;
+                e.set_output(self.cfg.output.clone());
+            }
+            if self.cfg.buffer_ms() != before.buffer_ms() {
+                e.set_buffer_ms(self.cfg.buffer_ms());
+            }
+            e.set_dither(self.cfg.silence_dither);
+        }
+        self.refresh_icon(false);
     }
 
     fn on_engine_events(&mut self) {
@@ -171,6 +204,10 @@ impl App {
             match ev {
                 Event::Output(r) => {
                     let was_err = matches!(self.status.output, Some(Err(_)));
+                    self.log.line(&match &r {
+                        Ok(d) => format!("output: {d}"),
+                        Err(e) => format!("output failed: {e}"),
+                    });
                     match &r {
                         Err(e) => self.notify("输出设备不可用", &format!("{e}\n每 2 秒自动重试。"), true),
                         Ok(d) if was_err => self.notify("输出设备已恢复", d, false),
@@ -178,25 +215,25 @@ impl App {
                     }
                     self.status.output = Some(r);
                 }
-                Event::Target(p) => self.status.target_pid = p,
+                Event::Target(p) => {
+                    self.log.line(&match (&self.cfg.selected, p) {
+                        (None, _) => "excluding nothing".to_string(),
+                        (Some(s), Some(pid)) => format!("excluding {s} (pid {pid})"),
+                        (Some(s), None) => format!("not running: {s}"),
+                    });
+                    self.status.target_pid = p;
+                }
+                Event::Dropouts(n) => self.log.line(&format!("{n} dropouts in the last minute")),
                 Event::Running => self.status.capture_error = None,
                 Event::CaptureError(e) => {
                     if self.status.capture_error.as_ref() != Some(&e) {
+                        self.log.line(&format!("capture failed: {e}"));
                         self.notify("无法采集系统声音", &format!("{e}\n将自动重试。"), true);
                     }
                     self.status.capture_error = Some(e);
                 }
             }
         }
-        self.refresh_icon(false);
-    }
-
-    fn apply_selection(&mut self) {
-        self.save();
-        if let Some(e) = &self.engine {
-            e.set_target(target_of(&self.cfg));
-        }
-        self.status.target_pid = None;
         self.refresh_icon(false);
     }
 
@@ -326,22 +363,20 @@ fn on_command(hwnd: HWND, cmd: usize) {
         ID_ADD => {
             if let Some(path) = pick_exe(hwnd) {
                 with_app(|a| {
-                    let stored = a.cfg.add_program(&path);
                     // adding a program also selects it; switch back via the menu
-                    a.cfg.select(Some(&stored));
-                    a.apply_selection();
+                    a.change_settings(|c| {
+                        let stored = c.add_program(&path);
+                        c.select(Some(&stored));
+                    });
                 });
             }
         }
         ID_NONE => {
-            with_app(|a| {
-                a.cfg.select(None);
-                a.apply_selection();
-            });
+            with_app(|a| a.change_settings(|c| c.select(None)));
         }
         ID_OPEN_DIR => {
             with_app(|a| {
-                if let Some(dir) = a.cfg_path.parent() {
+                if let Some(dir) = a.cfg_file.path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                     unsafe {
                         ShellExecuteW(Some(hwnd), w!("open"), &HSTRING::from(dir.as_os_str()), None, None, SW_SHOWNORMAL);
@@ -352,31 +387,21 @@ fn on_command(hwnd: HWND, cmd: usize) {
         c if (ID_PROGRAM..ID_REMOVE).contains(&c) => {
             with_app(|a| {
                 if let Some(p) = a.cfg.programs.get(c - ID_PROGRAM).cloned() {
-                    a.cfg.select(Some(&p));
-                    a.apply_selection();
+                    a.change_settings(|c| c.select(Some(&p)));
                 }
             });
         }
         c if (ID_REMOVE..ID_OUTPUT).contains(&c) => {
             with_app(|a| {
                 if let Some(p) = a.cfg.programs.get(c - ID_REMOVE).cloned() {
-                    a.cfg.remove_program(&p);
-                    a.apply_selection();
+                    a.change_settings(|c| c.remove_program(&p));
                 }
             });
         }
         c if c >= ID_OUTPUT => {
             with_app(|a| {
                 if let Some(n) = a.menu_outputs.get(c - ID_OUTPUT).cloned() {
-                    if n != a.cfg.output {
-                        a.cfg.output = n.clone();
-                        a.save();
-                        a.status.output = None;
-                        if let Some(e) = &a.engine {
-                            e.set_output(n);
-                        }
-                        a.refresh_icon(false);
-                    }
+                    a.change_settings(|c| c.output = n);
                 }
             });
         }
@@ -409,7 +434,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                 }
                 a.engine = None; // stops and joins the capture thread
+                a.log.line("exit");
             });
+            APP.with(|a| a.take()); // (writes the rest of the log)
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -444,10 +471,14 @@ fn main() {
             Some(p) => PathBuf::from(p),
             None => Config::default_path(),
         };
-        let (cfg, load_err) = match Config::load(&cfg_path) {
+        let log = Log::open(cfg_path.with_file_name("ausieve.log"));
+        log.line(&format!("Ausieve {} started", env!("CARGO_PKG_VERSION")));
+        let mut cfg_file = ConfigFile::new(cfg_path.clone());
+        let (cfg, load_err) = match cfg_file.load() {
             Ok(c) => (c, None),
             Err(e) => {
                 // keep the broken file for the user, start with defaults
+                log.line(&format!("settings not loaded, using defaults: {e}"));
                 let bad = cfg_path.with_extension("toml.bad");
                 let _ = std::fs::rename(&cfg_path, &bad);
                 (Config::default(), Some(format!("{e}\n已改名为 {}，使用默认设置。", bad.display())))
@@ -485,7 +516,8 @@ fn main() {
         let events: Arc<Mutex<VecDeque<Event>>> = Arc::default();
         let app = App {
             hwnd,
-            cfg_path,
+            cfg_file,
+            log,
             engine: None,
             events: events.clone(),
             status: Status::default(),

@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -57,18 +57,32 @@ pub fn creation_time(pid: u32) -> Option<u64> {
     }
 }
 
-/// True if a process with this PID is running.
-pub fn is_alive(pid: u32) -> bool {
-    unsafe {
-        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            Ok(h) => {
-                let r = WaitForSingleObject(h, 0);
-                let _ = CloseHandle(h);
-                r == WAIT_TIMEOUT
-            }
-            Err(_) => false,
+/// An open handle to one process. It keeps referring to that process even if the PID is
+/// reused after it exits.
+pub struct ProcessWatch(HANDLE);
+
+impl ProcessWatch {
+    /// `None` if the process is gone or may not be opened.
+    pub fn open(pid: u32) -> Option<ProcessWatch> {
+        unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok().map(ProcessWatch) }
+    }
+
+    pub fn is_running(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
+    }
+}
+
+impl Drop for ProcessWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
         }
     }
+}
+
+/// True if a process with this PID is running.
+pub fn is_alive(pid: u32) -> bool {
+    ProcessWatch::open(pid).is_some_and(|w| w.is_running())
 }
 
 /// Normalises a user-supplied executable name: adds `.exe` if missing.
@@ -338,6 +352,16 @@ mod tests {
         let reuse = |pid: u32| Some(if pid == 20 { 100 } else { pid as u64 });
         assert_eq!(pick_root(&procs, &matching, reuse), Some(21));
         assert_eq!(pick_root(&procs, &HashSet::new(), ctime), None);
+    }
+
+    #[test]
+    fn watch_notices_the_exit() {
+        let mut child = std::process::Command::new("cmd").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let w = ProcessWatch::open(child.id()).unwrap();
+        assert!(w.is_running());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!w.is_running());
     }
 
     #[test]

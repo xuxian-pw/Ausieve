@@ -8,7 +8,9 @@
 pub mod config;
 pub mod dsp;
 pub mod engine;
+pub mod log;
 pub mod output;
 pub mod procs;
+pub mod stats;
 pub mod timeline;
 pub mod wasapi;

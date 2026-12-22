@@ -57,15 +57,16 @@ impl Config {
 
     /// Loads the config; a missing file gives [`Config::first_run`].
     pub fn load(path: &Path) -> Result<Config, String> {
-        match std::fs::read_to_string(path) {
-            Ok(s) => {
-                let mut c: Config = toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?;
-                c.fix_up();
-                Ok(c)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Config::first_run()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
+        match read(path)? {
+            Some(s) => Config::parse(&s, path),
+            None => Ok(Config::first_run()),
         }
+    }
+
+    fn parse(text: &str, path: &Path) -> Result<Config, String> {
+        let mut c: Config = toml::from_str(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        c.fix_up();
+        Ok(c)
     }
 
     /// Saves atomically (write a temp file, then rename over the old one).
@@ -121,6 +122,49 @@ impl Config {
             self.output = DEFAULT_OUTPUT.into();
         }
         self.buffer_ms = self.buffer_ms.map(|b| b.clamp(crate::engine::MIN_BUFFER_MS, crate::engine::MAX_BUFFER_MS));
+    }
+}
+
+/// The file's text, `None` if there is no file.
+fn read(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The config file of a running program, which the user may edit at the same time.
+pub struct ConfigFile {
+    pub path: PathBuf,
+    /// The text last loaded or saved here; anything else was written by the user.
+    known: Option<String>,
+}
+
+impl ConfigFile {
+    pub fn new(path: PathBuf) -> ConfigFile {
+        ConfigFile { path, known: None }
+    }
+
+    /// Like [`Config::load`].
+    pub fn load(&mut self) -> Result<Config, String> {
+        Ok(self.load_edited()?.unwrap_or_else(Config::first_run))
+    }
+
+    /// The config in the file, if the user changed it since the last load or save. After
+    /// an error (e.g. a typo) the file must not be saved over.
+    pub fn load_edited(&mut self) -> Result<Option<Config>, String> {
+        let text = read(&self.path)?;
+        let Some(t) = text.as_deref().filter(|_| text != self.known) else { return Ok(None) };
+        let c = Config::parse(t, &self.path)?;
+        self.known = text;
+        Ok(Some(c))
+    }
+
+    pub fn save(&mut self, c: &Config) -> Result<(), String> {
+        c.save(&self.path)?;
+        self.known = read(&self.path)?;
+        Ok(())
     }
 }
 
@@ -193,6 +237,24 @@ mod tests {
         assert_eq!(Config::load(&p).unwrap().buffer_ms(), 15, "hand-set value is used");
         std::fs::write(&p, "not toml = [").unwrap();
         assert!(Config::load(&p).is_err());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn edits_made_while_running_are_noticed() {
+        let p = tmp("edited");
+        let mut f = ConfigFile::new(p.clone());
+        let mut c = f.load().unwrap();
+        assert_eq!(c, Config::first_run());
+        c.add_program(r"C:\a.exe");
+        f.save(&c).unwrap();
+        assert_eq!(f.load_edited(), Ok(None), "our own save is not an edit");
+        std::fs::write(&p, "buffer_ms = 15").unwrap();
+        assert_eq!(f.load_edited().unwrap().unwrap().buffer_ms(), 15);
+        assert_eq!(f.load_edited(), Ok(None));
+        std::fs::write(&p, "buffer_ms = ").unwrap();
+        assert!(f.load_edited().is_err());
+        assert!(f.load_edited().is_err(), "until the file is fixed");
         let _ = std::fs::remove_dir_all(p.parent().unwrap().parent().unwrap());
     }
 }

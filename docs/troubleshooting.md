@@ -50,7 +50,8 @@ powershell -NoProfile -ExecutionPolicy RemoteSigned -File scripts\diagnose.ps1
 
 | 要看什么 | 在哪里 |
 |---|---|
-| Ausieve 的输出和排除对象 | `%APPDATA%\Ausieve\config.toml`。它没有日志，错误在托盘的悬停提示里 |
+| Ausieve 的输出和排除对象 | `%APPDATA%\Ausieve\config.toml`。当前错误在托盘的悬停提示里 |
+| Ausieve 之前发生过什么 | `%APPDATA%\Ausieve\ausieve.log`（更早的在 `ausieve.log.old`）：设备打开和失败、排除对象的变化、采集错误、每分钟断音次数。0.2.0 及更早的版本没有日志 |
 | 设备的准确名字 | 安装目录里的 `capture.exe --list-devices`；启用和禁用看 `mmsys.cpl` |
 | RustDesk 选的音频输入 | `%APPDATA%\RustDesk\config\RustDesk2.toml` 的 `audio-input`（同一目录里有密码和密钥，只取需要的行） |
 | 控制端是否静音 | `%APPDATA%\RustDesk\config\peers\*.toml` 的 `disable_audio` |

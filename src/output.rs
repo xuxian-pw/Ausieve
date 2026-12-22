@@ -1,11 +1,11 @@
-//! Low-latency, glitch-safe output: an event-driven exclusive-mode stream on its own
-//! thread, fed through a jitter buffer.
+//! Low-latency, glitch-safe output: an exclusive-mode stream, topped up every 1 ms by its
+//! own thread from a jitter buffer.
 //!
 //! Why: process loopback delivers audio in 10 ms packets with some timing jitter, while
 //! the output device consumes continuously. Writing packets straight into a polled
 //! exclusive buffer (the first design) ran it dry several times per second right after
 //! start-up; an exclusive stream that runs dry replays stale buffer contents, which is
-//! audible as crackle. Here the device pulls one period at a time from [`Jitter`], which
+//! audible as crackle. Here the output thread pulls from [`Jitter`], which
 //! starts playing only once it holds `start` frames, plays silence (never stale data) if
 //! it runs dry, and then waits for `start` frames again.
 
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use windows::Win32::Media::Audio::eRender;
 
-use crate::wasapi::{self, ExclusiveMode, ExclusiveRender, CHANNELS, HNS_PER_MS};
+use crate::wasapi::{self, ExclusiveRender, CHANNELS, HNS_PER_MS};
 
 /// Device (exclusive, timer-driven) buffer length: slack for late wake-ups of the
 /// output thread. Only LOW_WATER_MS..FILL_MS of it is normally in use.
@@ -154,6 +154,11 @@ impl Jitter {
             self.avg_packet += (n_in as f64 - self.avg_packet) * 0.1;
         }
         self.buf.extend(interleaved);
+        self.limit();
+    }
+
+    /// Drops the oldest frames if more than `max` are queued.
+    fn limit(&mut self) {
         let n = self.frames();
         if n > self.max {
             let drop = n - self.start;
@@ -176,13 +181,8 @@ impl Jitter {
         for (i, v) in tail.into_iter().enumerate() {
             self.buf[start + i] = v;
         }
-        self.buf.extend(std::iter::repeat(0.0).take(frames * CHANNELS));
-        let n = self.frames();
-        if n > self.max {
-            let drop = n - self.start;
-            self.buf.drain(..drop * CHANNELS);
-            self.dropped_frames += drop as u64;
-        }
+        self.buf.extend(std::iter::repeat_n(0.0, frames * CHANNELS));
+        self.limit();
         q
     }
 
@@ -402,7 +402,7 @@ impl Output {
                 let dev = wasapi::find_device(&name, eRender)?;
                 // Exclusive mode is essential, see ExclusiveRender: a shared-mode stream into
                 // the cable would be captured by our own process loopback and recirculate.
-                let mut out = ExclusiveRender::open_mode(&dev, ExclusiveMode::Timer { buffer_ms: DEVICE_BUFFER_MS })
+                let mut out = ExclusiveRender::open(&dev, DEVICE_BUFFER_MS)
                     .map_err(|e| format!("open output {name:?}: {e}"))?;
                 let silence = vec![0.0f32; (out.rate * FILL_MS / 1000) as usize * CHANNELS];
                 out.write(&silence).map_err(|e| format!("output write: {e}"))?;

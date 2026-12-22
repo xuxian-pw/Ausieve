@@ -168,7 +168,7 @@ mod tests {
             let mut il: Vec<f32> = out.iter().flat_map(|v| [*v; CHANNELS]).collect();
             fade_out_tail(&mut il, hole.fade_out);
             out = il.chunks(CHANNELS).map(|c| c[0]).collect();
-            out.extend(std::iter::repeat(0.0).take(hole.frames));
+            out.extend(std::iter::repeat_n(0.0, hole.frames));
             out.extend(s.chunks(CHANNELS).map(|c| c[0]));
             pos += 480;
         }

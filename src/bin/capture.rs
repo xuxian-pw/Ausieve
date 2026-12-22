@@ -13,11 +13,10 @@
 
 use std::process::ExitCode;
 
+use ausieve::config::DEFAULT_OUTPUT;
 use ausieve::engine::{Engine, Event, Target, DEFAULT_BUFFER_MS};
 use ausieve::wasapi;
 use windows::Win32::Media::Audio::{eCapture, eRender};
-
-const DEFAULT_OUTPUT: &str = "Line 1 (Virtual Audio Cable)";
 
 struct Args {
     target: Target,
@@ -90,6 +89,7 @@ fn main() -> ExitCode {
         }
         Event::Target(Some(p)) => println!("TARGET {p}"),
         Event::Target(None) => println!("TARGET none"),
+        Event::Dropouts(_) => {}
         Event::Running => {
             if !ready {
                 ready = true;
